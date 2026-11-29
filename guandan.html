@@ -366,6 +366,14 @@ body.recording .recBar{display:flex}
 .ctext.voice .vdur{font-size:11px;color:#8ba398;flex:0 0 auto}
 .cmsg.mine .ctext.voice .vwave{color:#e6d6ae}
 .cmsg.mine .ctext.voice .vdur{color:#d9c69c}
+.emojiBtn.clip{font-size:16px;padding:0 8px}
+.ctext.file{display:inline-flex;align-items:center;gap:8px;cursor:pointer;max-width:100%}
+.ctext.file .fico{font-size:15px;flex:0 0 auto}
+.ctext.file .fname{max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
+.ctext.file .fsz{font-size:11px;color:#9fb8ac;flex:0 0 auto}
+.ctext.file .fdl{font-size:11px;color:#ffe3a6;text-decoration:underline;flex:0 0 auto}
+.ctext.file.img{padding:0;border:none;background:none;line-height:0;display:inline-block}
+.ctext.file.img img{max-width:222px;max-height:168px;border-radius:10px;display:block;box-shadow:0 2px 8px rgba(0,0,0,.35)}
 .emojiPanel{
   display:none;grid-template-columns:repeat(8,1fr);gap:2px;padding:8px 10px;
   background:rgba(0,0,0,.24);border-top:1px solid rgba(255,255,255,.08);
@@ -750,11 +758,13 @@ body.emojiOpen .emojiPanel{display:grid}
     <button id="recCancel" type="button">取消</button>
   </div>
   <div class="chatInput">
+    <button id="chatFile" class="emojiBtn clip" aria-label="发文件" title="发图片或文件（最大 160 KB）">📎</button>
     <button id="chatVoice" class="emojiBtn mic" aria-label="语音" title="点击录音，再点发送">🎤</button>
     <button id="chatEmoji" class="emojiBtn" aria-label="表情">😊</button>
     <input id="chatText" maxlength="80" placeholder="说点什么…" autocomplete="off">
     <button id="chatSend" class="btn primary">发送</button>
   </div>
+  <input type="file" id="filePick" hidden>
 </aside>
 
 <div class="overlay" id="modal"><div class="modalCard" id="modalCard"></div></div>
@@ -3040,7 +3050,15 @@ body.emojiOpen .emojiPanel{display:grid}
           typeof v.m === 'string' && /^audio\/[a-z0-9.+-]+$/i.test(v.m)) {
         vm = { m: v.m, d: Number(v.d) || 1000, b: v.b };
       }
-      addChat({ n: String(data.n || '玩家').slice(0, 8), x: data.x || (vm ? '[语音]' : ''), ts: data.ts || Date.now(), ts2: Date.now(), vm: vm });
+      var fm = null;
+      var f = data.fm;
+      if (f && typeof f.b === 'string' && f.b.length > 0 && f.b.length <= 400000 &&
+          /^[A-Za-z0-9+/=]+$/.test(f.b) &&
+          typeof f.nm === 'string' && typeof f.ty === 'string' &&
+          /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(f.ty)) {
+        fm = { nm: f.nm.slice(0, 80), ty: f.ty, sz: Number(f.sz) || 0, b: f.b };
+      }
+      addChat({ n: String(data.n || '玩家').slice(0, 8), x: data.x || (vm ? '[语音]' : (fm ? '[文件]' : '')), ts: data.ts || Date.now(), ts2: Date.now(), vm: vm, fm: fm });
       return;
     }
     if (MODE === 'host' && kind === 'ac') {
@@ -3273,6 +3291,16 @@ body.emojiOpen .emojiPanel{display:grid}
         body = '<div class="ctext voice" data-i="' + i + '">' +
           '<span class="vico">▶</span><span class="vwave">▁▃▅▂▄▆▃▁</span>' +
           '<span class="vdur">' + secs + '"</span></div>';
+      } else if (m.fm) {
+        var isImg = /^image\/(png|jpe?g|webp|gif)$/i.test(m.fm.ty);
+        if (isImg) {
+          body = '<div class="ctext file img" data-i="' + i + '" title="' + esc(m.fm.nm) + '">' +
+            '<img src="data:' + esc(m.fm.ty) + ';base64,' + m.fm.b + '" alt="' + esc(m.fm.nm) + '"></div>';
+        } else {
+          body = '<div class="ctext file" data-i="' + i + '">' +
+            '<span class="fico">📄</span><span class="fname">' + esc(m.fm.nm) + '</span>' +
+            '<span class="fsz">' + fmtSize(m.fm.sz) + '</span><span class="fdl">下载</span></div>';
+        }
       } else {
         body = '<div class="ctext">' + esc(m.x) + '</div>';
       }
@@ -3480,6 +3508,119 @@ body.emojiOpen .emojiPanel{display:grid}
     return new Blob([arr], { type: mime || 'audio/webm' });
   }
 
+  /* ---------------- 图片 / 文件 ---------------- */
+
+  var FILE_CAP = 160 * 1024;   // 超过 256 KB base64 有些公共代理会拒收，留点余量
+
+  function fmtSize(n) {
+    n = Number(n) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return Math.round(n / 1024) + ' KB';
+    return (n / 1024 / 1024).toFixed(1) + ' MB';
+  }
+
+  function pickFile() {
+    if (!ROOM || !NET) { toast('进房间后才能发文件'); return; }
+    var el = $('#filePick');
+    if (el) el.click();
+  }
+
+  function onFileChosen(input) {
+    var file = input.files && input.files[0];
+    input.value = '';
+    if (!file) return;
+    if (/^image\//.test(file.type || '')) {
+      shrinkImage(file).then(function (res) { sendFile(res.blob, res.name); })
+        .catch(function () { toast('这张图片处理不了，换一张试试'); });
+      return;
+    }
+    if (file.size > FILE_CAP) {
+      toast('文件太大（上限 ' + fmtSize(FILE_CAP) + '），压缩一下或改成发链接');
+      return;
+    }
+    sendFile(file, file.name || 'file');
+  }
+
+  // 图片统一压到 160 KB 以内：先降质量，再降分辨率
+  function shrinkImage(file) {
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        var scale = Math.min(1, 1600 / Math.max(img.width, img.height));
+        var w = Math.max(1, Math.round(img.width * scale));
+        var h = Math.max(1, Math.round(img.height * scale));
+        var canvas = document.createElement('canvas');
+        var ctx = canvas.getContext('2d');
+        var quality = 0.82;
+        var tries = 0;
+        function step() {
+          canvas.width = w;
+          canvas.height = h;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          canvas.toBlob(function (blob) {
+            if (!blob) { URL.revokeObjectURL(url); reject(new Error('canvas')); return; }
+            if (blob.size <= FILE_CAP || tries >= 7) {
+              URL.revokeObjectURL(url);
+              var base = String(file.name || 'image').replace(/\.[^.]+$/, '') || 'image';
+              resolve({ blob: blob, name: base + '.jpg' });
+              return;
+            }
+            tries++;
+            quality = Math.max(0.4, quality - 0.1);
+            if (tries >= 3) { w = Math.max(64, Math.round(w * 0.8)); h = Math.max(64, Math.round(h * 0.8)); }
+            step();
+          }, 'image/jpeg', quality);
+        }
+        step();
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('img')); };
+      img.src = url;
+    });
+  }
+
+  function sendFile(blob, name) {
+    if (!blob) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      var b64 = String(reader.result || '').split(',')[1] || '';
+      if (!b64) return;
+      if (b64.length > FILE_CAP * 1.45) { toast('文件还是太大，发不出去'); return; }
+      var fm = {
+        nm: String(name || 'file').slice(0, 80),
+        ty: blob.type || 'application/octet-stream',
+        sz: blob.size,
+        b: b64
+      };
+      var msg = { f: MY_CID, n: nick(), x: '[文件] ' + fm.nm, ts: Date.now(), fm: fm };
+      if (NET) NET.send('ch', msg);
+      addChat({ n: msg.n, x: msg.x, ts: msg.ts, mine: true, fm: fm });
+    };
+    reader.readAsDataURL(blob);
+  }
+
+  function openFileAt(i) {
+    var m = chatLog[i];
+    if (!m || !m.fm) return;
+    var isImg = /^image\/(png|jpe?g|webp|gif)$/i.test(m.fm.ty);
+    var url;
+    try { url = URL.createObjectURL(b64ToBlob(m.fm.b, m.fm.ty)); } catch (e) { toast('文件坏了，打不开'); return; }
+    if (isImg) {
+      var win = window.open(url, '_blank');
+      if (!win) toast('浏览器拦了新窗口，右键图片另存也可以');
+    } else {
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = m.fm.nm || 'file';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+  }
+
   function playVoice(el) {
     var i = Number(el.dataset.i);
     var m = chatLog[i];
@@ -3654,9 +3795,13 @@ body.emojiOpen .emojiPanel{display:grid}
     });
     $('#chatVoice').onclick = startVoice;
     $('#recCancel').onclick = function () { stopVoice(false); };
+    $('#chatFile').onclick = pickFile;
+    $('#filePick').addEventListener('change', function () { onFileChosen(this); });
     $('#chatList').addEventListener('click', function (e) {
-      var el = e.target.closest('.ctext.voice');
-      if (el) playVoice(el);
+      var v = e.target.closest('.ctext.voice');
+      if (v) { playVoice(v); return; }
+      var f = e.target.closest('.ctext.file');
+      if (f) openFileAt(Number(f.dataset.i));
     });
 
     $('#btnRestart').onclick = function () {
