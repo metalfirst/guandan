@@ -372,6 +372,7 @@ body.recording .recBar{display:flex}
 .ctext.file .fname{max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
 .ctext.file .fsz{font-size:11px;color:#9fb8ac;flex:0 0 auto}
 .ctext.file .fdl{font-size:11px;color:#ffe3a6;text-decoration:underline;flex:0 0 auto}
+.ctext.file.gone{opacity:.6;cursor:default}
 .ctext.file.img{padding:0;border:none;background:none;line-height:0;display:inline-block}
 .ctext.file.img img{max-width:222px;max-height:168px;border-radius:10px;display:block;box-shadow:0 2px 8px rgba(0,0,0,.35)}
 .emojiPanel{
@@ -758,7 +759,7 @@ body.emojiOpen .emojiPanel{display:grid}
     <button id="recCancel" type="button">取消</button>
   </div>
   <div class="chatInput">
-    <button id="chatFile" class="emojiBtn clip" aria-label="发文件" title="发图片或文件（最大 160 KB）">📎</button>
+    <button id="chatFile" class="emojiBtn clip" aria-label="发文件" title="发图片或文件（最大 2 MB）">📎</button>
     <button id="chatVoice" class="emojiBtn mic" aria-label="语音" title="点击录音，再点发送">🎤</button>
     <button id="chatEmoji" class="emojiBtn" aria-label="表情">😊</button>
     <input id="chatText" maxlength="80" placeholder="说点什么…" autocomplete="off">
@@ -3052,7 +3053,7 @@ body.emojiOpen .emojiPanel{display:grid}
       }
       var fm = null;
       var f = data.fm;
-      if (f && typeof f.b === 'string' && f.b.length > 0 && f.b.length <= 400000 &&
+      if (f && typeof f.b === 'string' && f.b.length > 0 && f.b.length <= FILE_B64_CAP &&
           /^[A-Za-z0-9+/=]+$/.test(f.b) &&
           typeof f.nm === 'string' && typeof f.ty === 'string' &&
           /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(f.ty)) {
@@ -3266,6 +3267,7 @@ body.emojiOpen .emojiPanel{display:grid}
       var old = chatLog.shift();
       if (old && old.vm) releaseVoice(old);
     }
+    if (m.fm) trimFileMemory();
     if (!chatOpen && !m.sys) {
       unread++;
       var badge = $('#chatBadge');
@@ -3293,7 +3295,10 @@ body.emojiOpen .emojiPanel{display:grid}
           '<span class="vdur">' + secs + '"</span></div>';
       } else if (m.fm) {
         var isImg = /^image\/(png|jpe?g|webp|gif)$/i.test(m.fm.ty);
-        if (isImg) {
+        if (m.fm.gone) {
+          body = '<div class="ctext file gone"><span class="fico">🗂</span>' +
+            '<span class="fname">' + esc(m.fm.nm) + '</span><span class="fsz">已过期（省内存）</span></div>';
+        } else if (isImg) {
           body = '<div class="ctext file img" data-i="' + i + '" title="' + esc(m.fm.nm) + '">' +
             '<img src="data:' + esc(m.fm.ty) + ';base64,' + m.fm.b + '" alt="' + esc(m.fm.nm) + '"></div>';
         } else {
@@ -3510,13 +3515,17 @@ body.emojiOpen .emojiPanel{display:grid}
 
   /* ---------------- 图片 / 文件 ---------------- */
 
-  var FILE_CAP = 160 * 1024;   // 超过 256 KB base64 有些公共代理会拒收，留点余量
+  // 单文件上限。base64 会膨胀约 4/3，2 MB 文件 ≈ 2.7 MB 消息体。
+  // 公共代理对单条消息的宽容度不一，太大会被拒或很慢，所以别无限调。
+  var FILE_CAP = 2 * 1024 * 1024;
+  var FILE_B64_CAP = 3200000;          // 收到的 base64 最长多少（≈2.4 MB）
+  var FILE_MEM_CAP = 24 * 1024 * 1024; // 聊天记录里所有文件 base64 的总量上限
 
   function fmtSize(n) {
     n = Number(n) || 0;
     if (n < 1024) return n + ' B';
     if (n < 1024 * 1024) return Math.round(n / 1024) + ' KB';
-    return (n / 1024 / 1024).toFixed(1) + ' MB';
+    return (n / 1024 / 1024).toFixed(2) + ' MB';
   }
 
   function pickFile() {
@@ -3530,6 +3539,8 @@ body.emojiOpen .emojiPanel{display:grid}
     input.value = '';
     if (!file) return;
     if (/^image\//.test(file.type || '')) {
+      // 没超上限就原样发，别再压一次掉画质
+      if (file.size <= FILE_CAP) { sendFile(file, file.name || 'image'); return; }
       shrinkImage(file).then(function (res) { sendFile(res.blob, res.name); })
         .catch(function () { toast('这张图片处理不了，换一张试试'); });
       return;
@@ -3541,18 +3552,18 @@ body.emojiOpen .emojiPanel{display:grid}
     sendFile(file, file.name || 'file');
   }
 
-  // 图片统一压到 160 KB 以内：先降质量，再降分辨率
+  // 超大图片压到上限内：先降质量，再降分辨率
   function shrinkImage(file) {
     return new Promise(function (resolve, reject) {
       var url = URL.createObjectURL(file);
       var img = new Image();
       img.onload = function () {
-        var scale = Math.min(1, 1600 / Math.max(img.width, img.height));
+        var scale = Math.min(1, 1920 / Math.max(img.width, img.height));
         var w = Math.max(1, Math.round(img.width * scale));
         var h = Math.max(1, Math.round(img.height * scale));
         var canvas = document.createElement('canvas');
         var ctx = canvas.getContext('2d');
-        var quality = 0.82;
+        var quality = 0.86;
         var tries = 0;
         function step() {
           canvas.width = w;
@@ -3562,15 +3573,15 @@ body.emojiOpen .emojiPanel{display:grid}
           ctx.drawImage(img, 0, 0, w, h);
           canvas.toBlob(function (blob) {
             if (!blob) { URL.revokeObjectURL(url); reject(new Error('canvas')); return; }
-            if (blob.size <= FILE_CAP || tries >= 7) {
+            if (blob.size <= FILE_CAP || tries >= 8) {
               URL.revokeObjectURL(url);
               var base = String(file.name || 'image').replace(/\.[^.]+$/, '') || 'image';
               resolve({ blob: blob, name: base + '.jpg' });
               return;
             }
             tries++;
-            quality = Math.max(0.4, quality - 0.1);
-            if (tries >= 3) { w = Math.max(64, Math.round(w * 0.8)); h = Math.max(64, Math.round(h * 0.8)); }
+            quality = Math.max(0.42, quality - 0.1);
+            if (tries >= 3) { w = Math.max(64, Math.round(w * 0.82)); h = Math.max(64, Math.round(h * 0.82)); }
             step();
           }, 'image/jpeg', quality);
         }
@@ -3583,11 +3594,13 @@ body.emojiOpen .emojiPanel{display:grid}
 
   function sendFile(blob, name) {
     if (!blob) return;
+    if (blob.size > FILE_CAP) { toast('文件太大（上限 ' + fmtSize(FILE_CAP) + '）'); return; }
+    if (blob.size > 512 * 1024) toast('正在发送 ' + fmtSize(blob.size) + '…大文件要等几秒，别人也要下载');
     var reader = new FileReader();
     reader.onload = function () {
       var b64 = String(reader.result || '').split(',')[1] || '';
       if (!b64) return;
-      if (b64.length > FILE_CAP * 1.45) { toast('文件还是太大，发不出去'); return; }
+      if (b64.length > FILE_B64_CAP) { toast('文件还是太大，发不出去'); return; }
       var fm = {
         nm: String(name || 'file').slice(0, 80),
         ty: blob.type || 'application/octet-stream',
@@ -3601,9 +3614,25 @@ body.emojiOpen .emojiPanel{display:grid}
     reader.readAsDataURL(blob);
   }
 
+  // 聊天记录里文件太占内存时，把最早的文件内容释放掉（保留一条“已过期”的痕迹）
+  function trimFileMemory() {
+    var total = 0;
+    var i;
+    for (i = 0; i < chatLog.length; i++) if (chatLog[i].fm && chatLog[i].fm.b) total += chatLog[i].fm.b.length;
+    for (i = 0; i < chatLog.length && total > FILE_MEM_CAP; i++) {
+      var m = chatLog[i];
+      if (m.fm && m.fm.b) {
+        total -= m.fm.b.length;
+        m.fm.b = '';
+        m.fm.gone = true;
+        if (m.url) { try { URL.revokeObjectURL(m.url); } catch (e) {} m.url = null; }
+      }
+    }
+  }
+
   function openFileAt(i) {
     var m = chatLog[i];
-    if (!m || !m.fm) return;
+    if (!m || !m.fm || !m.fm.b) return;
     var isImg = /^image\/(png|jpe?g|webp|gif)$/i.test(m.fm.ty);
     var url;
     try { url = URL.createObjectURL(b64ToBlob(m.fm.b, m.fm.ty)); } catch (e) { toast('文件坏了，打不开'); return; }
