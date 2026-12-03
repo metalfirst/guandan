@@ -375,6 +375,16 @@ body.recording .recBar{display:flex}
 .ctext.file.gone{opacity:.6;cursor:default}
 .ctext.file.img{padding:0;border:none;background:none;line-height:0;display:inline-block}
 .ctext.file.img img{max-width:222px;max-height:168px;border-radius:10px;display:block;box-shadow:0 2px 8px rgba(0,0,0,.35)}
+.ctrans{
+  margin-top:5px;font-size:12.5px;line-height:1.65;color:#d7e4dc;text-align:left;
+  padding:5px 9px;border-radius:10px;background:rgba(255,255,255,.05);
+  border-left:2px solid rgba(231,203,146,.55);word-break:break-word;
+}
+.ctrans.pending{color:#8ba398;border-left-color:rgba(255,255,255,.2)}
+.ctrans.err{color:#ff9a9a;border-left-color:rgba(255,120,120,.6)}
+.ctrans .ctag{margin-left:6px;font-size:10px;color:#8ba398;white-space:nowrap}
+.cmsg.mine .ctrans{border-left:none;border-right:2px solid rgba(231,203,146,.55);text-align:left}
+.ctext.txt{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .emojiPanel{
   display:none;grid-template-columns:repeat(8,1fr);gap:2px;padding:8px 10px;
   background:rgba(0,0,0,.24);border-top:1px solid rgba(255,255,255,.08);
@@ -2800,6 +2810,7 @@ body.emojiOpen .emojiPanel{display:grid}
       '<div class="setrow"><span>已打完的牌显示牌面</span><button class="switch' + (cfg.face ? ' on' : '') + '" id="swFace"><i></i></button></div>' +
       '<p class="sub">打开时，桌子中间已经打完的牌亮明牌面，方便推算对手剩下的牌；关闭后只显示牌背、不标注任何信息，用来增加难度。正在比大小的这一墩始终看得见牌面。</p>' +
       '<div class="setrow"><span>牌背皮肤</span></div><div class="skingrid" id="setSkins">' + skinBtns + '</div>' +
+      '<p class="sub">长按（电脑上右键或双击）聊天里的文字可以翻译成中文/英文，文字会发到公共翻译接口（MyMemory，失败时试 Google）。</p>' +
       roomRow +
       '<p class="sub">皮肤、牌面显示只影响你自己的画面。</p>' +
       '<div class="mfoot">' + leaveRow + '<button class="btn primary" id="btnSetOk">完成</button></div>');
@@ -3307,15 +3318,91 @@ body.emojiOpen .emojiPanel{display:grid}
             '<span class="fsz">' + fmtSize(m.fm.sz) + '</span><span class="fdl">下载</span></div>';
         }
       } else {
-        body = '<div class="ctext">' + esc(m.x) + '</div>';
+        body = '<div class="ctext txt" data-i="' + i + '">' + esc(m.x) + '</div>';
+      }
+      var trans = '';
+      if (m.trShown && m.tr) {
+        if (m.tr.pending) trans = '<div class="ctrans pending">翻译中…</div>';
+        else if (m.tr.error) trans = '<div class="ctrans err">' + esc(m.tr.error) + '</div>';
+        else {
+          trans = '<div class="ctrans">' + esc(m.tr.text) +
+            '<span class="ctag">' + (m.tr.target === 'en' ? '中 → 英' : '外 → 中') + '</span></div>';
+        }
       }
       html += '<div class="cmsg' + (m.mine ? ' mine' : '') + '">' +
-        '<div class="cwho">' + esc(m.n) + '</div>' + body + '</div>';
+        '<div class="cwho">' + esc(m.n) + '</div>' + body + trans + '</div>';
     }
-    box.innerHTML = html || '<div class="cmsg sys">还没有消息，打个招呼吧</div>';
+    box.innerHTML = html || '<div class="cmsg sys">还没有消息，打个招呼吧<br><span class="dim">长按（电脑右键）文字消息可翻译</span></div>';
     box.scrollTop = box.scrollHeight;
     var b = $('#chatBadge');
     if (b) b.style.display = unread ? '' : 'none';
+  }
+
+  /* ---------------- 翻译 ---------------- */
+
+  function detectTarget(text) {
+    return /[\u3400-\u9fff]/.test(text) ? 'en' : 'zh-CN';
+  }
+
+  function fetchJson(url, ms) {
+    return new Promise(function (resolve, reject) {
+      var ctl = window.AbortController ? new AbortController() : null;
+      var timer = setTimeout(function () {
+        if (ctl) { try { ctl.abort(); } catch (e) {} }
+        reject(new Error('timeout'));
+      }, ms);
+      fetch(url, ctl ? { signal: ctl.signal } : undefined).then(function (r) {
+        if (!r.ok) throw new Error('http ' + r.status);
+        return r.json();
+      }).then(function (d) {
+        clearTimeout(timer);
+        resolve(d);
+      }).catch(function (e) {
+        clearTimeout(timer);
+        reject(e);
+      });
+    });
+  }
+
+  // 先用 MyMemory（免费、免 key、国内一般能通），失败再用 Google 的免 key 接口
+  function translateText(text, target) {
+    var src = target === 'en' ? 'zh-CN' : 'en';
+    var mm = 'https://api.mymemory.translated.net/get?q=' + encodeURIComponent(text) +
+      '&langpair=' + src + '|' + encodeURIComponent(target);
+    return fetchJson(mm, 7000).then(function (d) {
+      var t = d && d.responseData && d.responseData.translatedText;
+      if (!t || /^MYMEMORY WARNING/i.test(t)) throw new Error('mymemory');
+      return { text: t, via: 'mymemory' };
+    }).catch(function () {
+      var g = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=' +
+        target + '&dt=t&q=' + encodeURIComponent(text);
+      return fetchJson(g, 7000).then(function (d) {
+        var out = '';
+        if (d && d[0]) for (var i = 0; i < d[0].length; i++) if (d[0][i] && d[0][i][0]) out += d[0][i][0];
+        if (!out) throw new Error('google');
+        return { text: out, via: 'google' };
+      });
+    });
+  }
+
+  function translateAt(i) {
+    var m = chatLog[i];
+    if (!m || m.vm || m.fm) return;
+    if (m.tr && m.tr.text) { m.trShown = !m.trShown; renderChat(); return; }
+    if (m.tr && m.tr.pending) return;
+    var text = String(m.x || '').trim();
+    if (!text) return;
+    var target = detectTarget(text);
+    m.tr = { pending: true, target: target };
+    m.trShown = true;
+    renderChat();
+    translateText(text, target).then(function (res) {
+      m.tr = { text: res.text, target: target, via: res.via };
+      renderChat();
+    }).catch(function () {
+      m.tr = { error: '翻译服务连不上，过会儿再试' };
+      renderChat();
+    });
   }
 
   /* ---------------- 语音消息 ---------------- */
@@ -3832,6 +3919,34 @@ body.emojiOpen .emojiPanel{display:grid}
       var f = e.target.closest('.ctext.file');
       if (f) openFileAt(Number(f.dataset.i));
     });
+    $('#chatList').addEventListener('contextmenu', function (e) {
+      var el = e.target.closest('.ctext.txt');
+      if (!el) return;
+      e.preventDefault();
+      translateAt(Number(el.dataset.i));
+    });
+    $('#chatList').addEventListener('dblclick', function (e) {
+      var el = e.target.closest('.ctext.txt');
+      if (el) translateAt(Number(el.dataset.i));
+    });
+    (function () {
+      var list = $('#chatList');
+      var press = null;
+      function cancelPress() { if (press) { clearTimeout(press); press = null; } }
+      list.addEventListener('touchstart', function (e) {
+        var el = e.target.closest('.ctext.txt');
+        if (!el) return;
+        cancelPress();
+        press = setTimeout(function () {
+          press = null;
+          try { if (navigator.vibrate) navigator.vibrate(12); } catch (err) {}
+          translateAt(Number(el.dataset.i));
+        }, 550);
+      }, { passive: true });
+      list.addEventListener('touchend', cancelPress);
+      list.addEventListener('touchmove', cancelPress);
+      list.addEventListener('touchcancel', cancelPress);
+    })();
 
     $('#btnRestart').onclick = function () {
       openModal('<h3>重新开始？</h3><p class="sub">' + (ROOM ? '会回到房间大厅，房间不会解散。' : '当前这一盘的进度会丢失。') + '</p>' +
